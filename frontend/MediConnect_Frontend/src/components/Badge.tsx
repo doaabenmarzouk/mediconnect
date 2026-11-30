@@ -1,0 +1,2 @@
+import type { ReactNode } from 'react'
+export default function Badge({children,tone='neutral'}:{children:ReactNode;tone?:'neutral'|'success'|'warning'|'danger'|'info'}){return <span className={`badge ${tone}`}>{children}</span>}

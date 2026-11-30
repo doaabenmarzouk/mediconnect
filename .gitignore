@@ -1,16 +1,27 @@
 # Environments / secrets
 .env
+.env.*
+!.env.example
 .venv/
 venv/
 
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Node / React
 node_modules/
 dist/
 
+# Java / Maven (service SOAP)
+target/
+
 # Editors
 .vscode/
 .idea/
+
+# Logs et fichiers système
+*.log
+.DS_Store
+Thumbs.db

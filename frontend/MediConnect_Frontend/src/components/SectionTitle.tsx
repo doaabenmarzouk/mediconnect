@@ -1,0 +1,2 @@
+import type { ReactNode } from 'react'
+export default function SectionTitle({title,sub,action}:{title:string;sub?:string;action?:ReactNode}){return <div className="section-title"><div><h2>{title}</h2>{sub&&<p>{sub}</p>}</div>{action}</div>}

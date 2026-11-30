@@ -109,5 +109,6 @@ class UrgenceReponse(BaseModel):
     statut: StatutRendezVous
     niveau: NiveauUrgence
     arrivee_estimee_minutes: int
+    ambulance_envoyee: bool
     date: dt.date
     heure: str

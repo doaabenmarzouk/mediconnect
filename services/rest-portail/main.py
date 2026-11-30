@@ -141,7 +141,8 @@ def annuler_rendez_vous(rdv_id: int):
              responses={404: {"description": "Patient introuvable"}})
 def reserver_urgence(demande: UrgenceRequest):
     """Réserve une prise en charge d'urgence : le médecin de garde est attribué
-    automatiquement, sans passer par les créneaux classiques."""
+    automatiquement, sans passer par les créneaux classiques.
+    Une alerte CRITIQUE déclenche aussi l'envoi d'une ambulance (simulée)."""
     if demande.patient_id not in donnees.PATIENTS:
         raise HTTPException(status_code=404, detail="Patient introuvable")
 
@@ -158,13 +159,15 @@ def reserver_urgence(demande: UrgenceRequest):
     )
     donnees.RENDEZ_VOUS[rdv.id] = rdv
 
+    critique = demande.niveau == NiveauUrgence.CRITIQUE
     return UrgenceReponse(
         rendez_vous_id=rdv.id,
         patient_id=rdv.patient_id,
         medecin=medecin,
         statut=rdv.statut,
         niveau=demande.niveau,
-        arrivee_estimee_minutes=10 if demande.niveau == NiveauUrgence.CRITIQUE else 30,
+        arrivee_estimee_minutes=10 if critique else 30,
+        ambulance_envoyee=critique,
         date=rdv.date,
         heure=rdv.heure,
     )

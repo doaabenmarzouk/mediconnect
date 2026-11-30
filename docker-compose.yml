@@ -1,0 +1,51 @@
+services:
+  grpc:
+    build: ./services/grpc-telemetrie
+    restart: unless-stopped
+    ports: ["50051:50051"]
+
+  soap:
+    build: ./services/soap-dossier
+    restart: unless-stopped
+    ports: ["8081:8081"]
+
+  rest:
+    build: ./services/rest-portail
+    restart: unless-stopped
+    ports: ["8082:8082"]
+
+  graphql:
+    build: ./services/graphql-dashboard
+    restart: unless-stopped
+    ports: ["8083:8083"]
+
+  orchestrateur:
+    build: ./orchestrator
+    restart: unless-stopped
+    ports: ["8084:8084"]
+    environment:
+      GRPC_ADDR: grpc:50051
+    depends_on: [grpc, soap, rest, graphql]
+
+  gateway:
+    build: ./services/api-gateway
+    restart: unless-stopped
+    ports: ["8090:8090"]
+    environment:
+      SOAP_URL: http://soap:8081
+      REST_URL: http://rest:8082
+      GRAPHQL_URL: http://graphql:8083
+      ORCHESTRATOR_URL: http://orchestrateur:8084
+      CORS_ORIGINS_RAW: http://localhost:3000,http://localhost:5173
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on: [rest, graphql, soap, orchestrateur]
+
+  frontend:
+    build:
+      context: ./frontend/MediConnect_Frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:8090
+    restart: unless-stopped
+    ports: ["3000:80"]
+    depends_on: [gateway]
