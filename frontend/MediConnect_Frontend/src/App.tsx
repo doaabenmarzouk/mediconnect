@@ -1,5 +1,5 @@
-﻿
-import { useState } from 'react'
+﻿import { Component, useEffect, useState } from 'react'
+import type { ErrorInfo, ReactNode } from 'react'
 import { Activity } from 'lucide-react'
 
 import Sidebar, {
@@ -27,67 +27,67 @@ import type { User } from './api/auth'
 
 
 const meta: Record<string, [string, string]> = {
-  overview: [
-    'Vue d’ensemble',
-    'Votre centre de supervision médicale',
-  ],
+  overview: ['Vue d’ensemble', 'Votre centre de supervision médicale'],
+  patients: ['Patients', 'Dossiers et suivi des patients'],
+  appointments: ['Rendez-vous', 'Gestion des consultations'],
+  monitoring: ['Surveillance santé', 'Télémétrie médicale et alertes'],
+  interventions: ['Interventions', 'Prise en charge des urgences'],
+  insurance: ['Assurance & soins', 'Droits médicaux et couverture'],
+  prescriptions: ['Mes ordonnances', 'Historique de vos prescriptions'],
+  profile: ['Mon profil', 'Vos coordonnées'],
+  settings: ['Paramètres', 'Configuration de la plateforme'],
+}
 
-  patients: [
-    'Patients',
-    'Dossiers et suivi des patients',
-  ],
+// Vérification de l'expiration du jeton (toutes les 30 secondes)
+const SESSION_CHECK_MS = 30_000
 
-  appointments: [
-    'Rendez-vous',
-    'Gestion des consultations',
-  ],
 
-  monitoring: [
-    'Surveillance santé',
-    'Télémétrie médicale et alertes',
-  ],
+// Une erreur dans une page n'efface plus toute l'application :
+// seul le contenu de la page est remplacé par un message.
+class PageBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
 
-  interventions: [
-    'Interventions',
-    'Prise en charge des urgences',
-  ],
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
 
-  insurance: [
-    'Assurance & soins',
-    'Droits médicaux et couverture',
-  ],
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Erreur dans la page :', error, info.componentStack)
+  }
 
-  prescriptions: [
-    'Mes ordonnances',
-    'Historique de vos prescriptions',
-  ],
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="empty">
+          Cette page a rencontré une erreur.
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => this.setState({ failed: false })}
+          >
+            Réessayer
+          </button>
+        </div>
+      )
+    }
 
-  profile: [
-    'Mon profil',
-    'Vos coordonnées',
-  ],
-
-  settings: [
-    'Paramètres',
-    'Configuration de la plateforme',
-  ],
+    return this.props.children
+  }
 }
 
 
 export default function App() {
 
   // Utilisateur connecté
-  const [user, setUser] = useState<User | null>(
-    getSession()
-  )
+  const [user, setUser] = useState<User | null>(getSession())
 
   // Page initiale selon le rôle
   const [page, setPage] = useState(() => {
     const u = getSession()
-
-    return u
-      ? defaultPage(u.role)
-      : 'overview'
+    return u ? defaultPage(u.role) : 'overview'
   })
 
   const [collapsed, setCollapsed] = useState(false)
@@ -95,19 +95,35 @@ export default function App() {
   const [query, setQuery] = useState('')
 
 
-  // Connexion
-  const handleLogin = (loggedUser: User) => {
-    setUser(loggedUser)
-    setPage(defaultPage(loggedUser.role))
-    setQuery('')
-  }
-
-
   // Déconnexion
   const onLogout = () => {
     logout()
     setUser(null)
     setPage('overview')
+    setQuery('')
+  }
+
+
+  // Si le jeton expire pendant que l'écran reste ouvert, retour à la connexion
+  useEffect(() => {
+    if (!user) return
+
+    const timer = setInterval(() => {
+      if (!getSession()) {
+        setUser(null)
+        setPage('overview')
+        setQuery('')
+      }
+    }, SESSION_CHECK_MS)
+
+    return () => clearInterval(timer)
+  }, [user])
+
+
+  // Connexion
+  const handleLogin = (loggedUser: User) => {
+    setUser(loggedUser)
+    setPage(defaultPage(loggedUser.role))
     setQuery('')
   }
 
@@ -164,9 +180,7 @@ export default function App() {
           {/* MODE DEMONSTRATION */}
 
           {api.isDemo && (
-
             <div className="demo-banner">
-
               <span>
                 <Activity size={15} />
                 Mode démonstration — données fictives
@@ -175,76 +189,50 @@ export default function App() {
               <span>
                 Définir VITE_API_BASE_URL et VITE_DEMO_MODE=false dans .env
               </span>
-
             </div>
-
           )}
 
 
-          {/* DASHBOARD */}
+          {/* La clé réinitialise le garde-fou à chaque changement de page */}
+          <PageBoundary key={current}>
 
-          {current === 'overview' && (
-            <Dashboard
-              go={setPage}
-              user={user}
-            />
-          )}
+            {current === 'overview' && (
+              <Dashboard go={setPage} user={user} />
+            )}
 
+            {current === 'patients' && (
+              <Patients user={user} query={query} />
+            )}
 
-          {/* PATIENTS */}
+            {current === 'appointments' && (
+              <Appointments user={user} />
+            )}
 
-          {current === 'patients' && (
-            <Patients query={query} />
-          )}
+            {current === 'monitoring' && (
+              <Monitoring user={user} />
+            )}
 
+            {current === 'interventions' && (
+              <Interventions user={user} />
+            )}
 
-          {/* RENDEZ-VOUS */}
+            {current === 'insurance' && (
+              <Insurance user={user} />
+            )}
 
-          {current === 'appointments' && (
-            <Appointments user={user} />
-          )}
+            {current === 'prescriptions' && (
+              <Prescriptions user={user} />
+            )}
 
+            {current === 'profile' && (
+              <Profile user={user} />
+            )}
 
-          {/* SURVEILLANCE */}
+            {current === 'settings' && (
+              <SettingsPage />
+            )}
 
-          {current === 'monitoring' && (
-            <Monitoring />
-          )}
-
-
-          {/* INTERVENTIONS */}
-
-          {current === 'interventions' && (
-            <Interventions />
-          )}
-
-
-          {/* ASSURANCE */}
-
-          {current === 'insurance' && (
-            <Insurance />
-          )}
-
-
-          {/* ORDONNANCES */}
-
-          {current === 'prescriptions' && (
-            <Prescriptions user={user} />
-          )}
-
-
-          {/* PROFIL */}
-
-          {current === 'profile' && (
-            <Profile user={user} />
-          )}
-
-
-          {/* PARAMETRES */}
-
-          {current === 'settings' && (
-            <SettingsPage />
-          )}
+          </PageBoundary>
 
 
           {/* FOOTER */}

@@ -14,6 +14,7 @@ export type Patient = {
   temperature: number
   lastSeen: string
   room?: string
+  lastSeenTs?: number  
 }
 
 export type Appointment = {
@@ -35,6 +36,7 @@ export type AlertItem = {
   type: string
   detail: string
   time: string
+  timestamp?: number 
   severity: 'Critique' | 'Élevée' | 'Modérée'
   status: 'Nouvelle' | 'En cours' | 'Résolue'
 }

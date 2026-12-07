@@ -22,3 +22,18 @@ class SoapClient:
             "taux_remboursement": reponse.tauxRemboursement,
             "message": reponse.message,
         }
+
+    def consulter_historique(self, patient_id: str) -> list:
+        """Appelle l'opération SOAP ConsulterHistorique."""
+        reponse = self.service.ConsulterHistorique(patientId=patient_id)
+        return [
+            {
+                "numero_feuille": a.numeroFeuille,
+                "date_acte": str(a.dateActe),
+                "code_acte": a.codeActe,
+                "libelle": a.libelle,
+                "montant": float(a.montant),
+                "taux_remboursement": a.tauxRemboursement,
+            }
+            for a in (reponse.actes or [])
+        ]

@@ -21,9 +21,18 @@ export const endpoints = {
   // Santé du service REST
   health: `${REST}/sante`,
 
-  // Orchestrateur
+  // Orchestrateur : alertes, mesures et workflow d'urgence
   alerts: `${ORCH}/alertes`,
   measures: `${ORCH}/mesures`,
   workflows: `${ORCH}/workflows`,
   triggerWorkflow: `${ORCH}/workflows/declencher`,
+
+  // Assurance (SOAP via l'orchestrateur : le navigateur ne parle pas SOAP)
+  verifierDroits: `${ORCH}/assurance/verifier`,
+  verifications: `${ORCH}/assurance/verifications`,
+  insuranceHistory: (id: string) => `${ORCH}/assurance/historique/${encodeURIComponent(id)}`,
+
+  // Santé des services (vue administrateur)
+  orchestratorHealth: `${ORCH}/sante`,
+  gatewayHealth: '/health',
 }

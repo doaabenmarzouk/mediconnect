@@ -9,6 +9,7 @@ from clients.soap_client import SoapClient
 
 FENETRE_DEDUP = 60            # secondes pendant lesquelles on ignore les alertes d'un même patient
 CODE_ACTE_URGENCE = "K50"     # code d'acte simulé pour la vérification des droits
+MAX_RUNS = 200                # on ne garde que les workflows les plus récents (mémoire bornée)
 DROITS_NON_VERIFIES = {
     "droits_ouverts": False,
     "taux_remboursement": 0,
@@ -66,6 +67,7 @@ class Orchestrateur:
                "statut": "EN_COURS", "debut": horodatage(), "fin": None, "etapes": []}
         with self.verrou:
             self.runs.append(run)
+            del self.runs[:-MAX_RUNS]     # supprime les plus anciens au-delà de la limite
 
         try:
             # Étape 1 : l'alerte critique reçue par gRPC est le déclencheur

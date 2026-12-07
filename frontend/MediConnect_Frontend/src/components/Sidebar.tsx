@@ -8,15 +8,19 @@ import type { Role } from '../types'
 
 type Link = { id: string; label: string; icon: any; group?: string; roles: Role[] }
 
+// Matrice des rôles :
+// patient  = REST (RDV, ordonnances, profil) + sa couverture (SOAP)
+// medecin  = GraphQL, gRPC, workflow, SOAP
+// admin    = tout + paramètres
 const links: Link[] = [
-  { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard, group: 'ESPACE MÉDICAL', roles: ['medecin', 'admin'] },
-  { id: 'patients', label: 'Patients', icon: Users, roles: ['medecin', 'admin'] },
-  { id: 'appointments', label: 'Rendez-vous', icon: CalendarDays, roles: ['medecin', 'admin', 'patient'] },
-  { id: 'monitoring', label: 'Surveillance santé', icon: HeartPulse, group: 'SUIVI À DOMICILE', roles: ['medecin', 'admin'] },
-  { id: 'interventions', label: 'Interventions', icon: FileText, roles: ['medecin', 'admin'] },
-  { id: 'prescriptions', label: 'Mes ordonnances', icon: Pill, group: 'MON ESPACE', roles: ['patient'] },
-  { id: 'profile', label: 'Mon profil', icon: UserRound, roles: ['patient'] },
-  { id: 'insurance', label: 'Assurance & soins', icon: ShieldCheck, group: 'ADMINISTRATION', roles: ['admin'] },
+  { id: 'overview',      label: 'Vue d’ensemble',     icon: LayoutDashboard, group: 'ESPACE MÉDICAL',   roles: ['medecin', 'admin'] },
+  { id: 'patients',      label: 'Patients',           icon: Users,           roles: ['medecin', 'admin'] },
+  { id: 'appointments',  label: 'Rendez-vous',        icon: CalendarDays,    roles: ['medecin', 'admin', 'patient'] },
+  { id: 'monitoring',    label: 'Surveillance santé', icon: HeartPulse,      group: 'SUIVI À DOMICILE', roles: ['medecin', 'admin'] },
+  { id: 'interventions', label: 'Interventions',      icon: FileText,        roles: ['medecin', 'admin'] },
+  { id: 'prescriptions', label: 'Mes ordonnances',    icon: Pill,            group: 'MON ESPACE',       roles: ['patient'] },
+  { id: 'profile',       label: 'Mon profil',         icon: UserRound,       roles: ['patient'] },
+  { id: 'insurance',     label: 'Assurance & soins',  icon: ShieldCheck,     group: 'COUVERTURE',       roles: ['medecin', 'admin', 'patient'] },
 ]
 
 export const allowedPages = (role: Role): string[] => [

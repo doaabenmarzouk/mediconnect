@@ -3,10 +3,10 @@ package com.mediconnect.soapdossier.endpoint;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.xml.datatype.DatatypeFactory;
@@ -28,14 +28,15 @@ public class DossierEndpoint {
     // Patients dont les droits CNAM sont ouverts
     private static final List<String> PATIENTS_ASSURES = List.of("12345678", "11223344");
 
-    // Historique des actes par patient
+    // Historique des actes par patient (listes sûres pour plusieurs requêtes simultanées)
     private final Map<String, List<ActeMedical>> historique = new ConcurrentHashMap<>();
     private final AtomicInteger compteurFeuilles = new AtomicInteger(1000);
 
     public DossierEndpoint() {
-        // Quelques actes de départ pour le patient 12345678
-        ajouterActe("12345678", "FS-0001", "2026-09-10", "C", "Consultation généraliste", "30.00", 80);
-        ajouterActe("12345678", "FS-0002", "2026-10-02", "K50", "Acte de chirurgie courante", "200.00", 50);
+        // Actes de départ du patient 12345678.
+        // Les taux suivent calculerTaux() : lettre-clé K = 80 %, le reste = 50 %.
+        ajouterActe("12345678", "FS-0001", "2026-09-10", "C", "Consultation généraliste", "30.00", 50);
+        ajouterActe("12345678", "FS-0002", "2026-10-02", "K50", "Acte de chirurgie courante", "200.00", 80);
     }
 
     // ---- Opération 1 : verifierDroitsCNAM ----
@@ -89,7 +90,7 @@ public class DossierEndpoint {
         acte.setLibelle("Acte " + request.getCodeActe());
         acte.setMontant(request.getMontant());
         acte.setTauxRemboursement(taux);
-        historique.computeIfAbsent(request.getPatientId(), k -> new ArrayList<>()).add(acte);
+        historique.computeIfAbsent(request.getPatientId(), k -> new CopyOnWriteArrayList<>()).add(acte);
 
         return response;
     }
@@ -108,7 +109,7 @@ public class DossierEndpoint {
 
     // Règle simulée : actes chirurgicaux (lettre-clé K) à 80 %, le reste à 50 %
     private int calculerTaux(String codeActe) {
-        return codeActe.startsWith("K") ? 80 : 50;
+        return codeActe != null && codeActe.startsWith("K") ? 80 : 50;
     }
 
     private void ajouterActe(String patientId, String numero, String date, String code,
@@ -120,7 +121,7 @@ public class DossierEndpoint {
         acte.setLibelle(libelle);
         acte.setMontant(new BigDecimal(montant));
         acte.setTauxRemboursement(taux);
-        historique.computeIfAbsent(patientId, k -> new ArrayList<>()).add(acte);
+        historique.computeIfAbsent(patientId, k -> new CopyOnWriteArrayList<>()).add(acte);
     }
 
     private XMLGregorianCalendar aujourdhui() {

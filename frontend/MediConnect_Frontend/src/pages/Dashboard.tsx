@@ -1,5 +1,4 @@
-
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import {
   Users,
@@ -8,24 +7,23 @@ import {
   ArrowRight,
   HeartPulse,
   Plus,
+  Ambulance,
 } from 'lucide-react'
 
+import { api, friendlyError } from '../api/client'
 import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-} from 'recharts'
-
-import { api } from '../api/client'
+  ageMesure,
+  capteurActif,
+  etatConstantes,
+  groupIncidents,
+} from '../api/alertUtils'
+import type { Etat } from '../api/alertUtils'
 
 import type {
   Patient,
   Appointment,
   AlertItem,
+  Intervention,
 } from '../types'
 
 import type { User } from '../api/auth'
@@ -38,91 +36,213 @@ type DashboardProps = {
   user: User
 }
 
+const REFRESH_MS = 10000
+
+const ROLE_LABEL: Record<string, string> = {
+  medecin: 'MÉDECIN',
+  admin: 'ADMINISTRATEUR',
+  patient: 'PATIENT',
+}
+
+const RISK_ORDER: Record<string, number> = {
+  Critique: 0,
+  Élevé: 1,
+  Modéré: 2,
+  Faible: 3,
+}
+
+const SEVERITY_ORDER: Record<string, number> = {
+  Critique: 0,
+  Élevée: 1,
+  Modérée: 2,
+}
+
+const ETAT_ORDER: Record<Etat, number> = {
+  Critique: 0,
+  Attention: 1,
+  Normal: 2,
+}
+
+const hasValue = (n: number) => Number.isFinite(n) && n > 0
+
+// 0 = aucune mesure reçue du capteur
+const hasMeasure = (p: Patient) => hasValue(p.heartRate) || hasValue(p.oxygen)
+
+// Même règle que le service de télémétrie (detection.py)
+const etatOf = (p: Patient): Etat => (hasMeasure(p) ? etatConstantes(p) : 'Normal')
+
+const etatTone = (e: Etat) =>
+  e === 'Critique' ? 'danger' : e === 'Attention' ? 'warning' : 'success'
+
+const isInactive = (status: string) =>
+  ['annulé', 'annule', 'terminé', 'termine'].includes(status.toLowerCase())
+
+const isClosed = (status: string) => /termin|clotur/i.test(status)
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+// Date et heure locales au format « YYYY-MM-DD HH:MM », comparable à date + heure d'un RDV
+const nowKey = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function Dashboard({ go, user }: DashboardProps) {
 
   const [patients, setPatients] = useState<Patient[]>([])
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [alerts, setAlerts] = useState<AlertItem[]>([])
+  const [interventions, setInterventions] = useState<Intervention[]>([])
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  // Chargement des données depuis les API
+  // Fait avancer l'affichage (« il y a 12 s ») entre deux chargements
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => t + 1), 5000)
+    return () => clearInterval(id)
+  }, [])
+
+  // Chargement initial puis actualisation automatique
   useEffect(() => {
 
     let active = true
+    let first = true
+    let timer: ReturnType<typeof setTimeout> | undefined
 
     async function loadDashboard() {
-      try {
-        setLoading(true)
-        setError(null)
 
-        const [
-          patientsData,
-          appointmentsData,
-          alertsData,
-        ] = await Promise.all([
+      if (!document.hidden || first) {
+        // allSettled : un service en panne n'empêche pas d'afficher les autres
+        const results = await Promise.allSettled([
           api.patients(),
           api.appointments(),
           api.alerts(),
+          api.interventions(),
         ])
 
         if (!active) return
 
-        setPatients(patientsData)
-        setAppointments(appointmentsData)
-        setAlerts(alertsData)
+        const [p, a, al, iv] = results
 
-      } catch (err) {
+        if (p.status === 'fulfilled') setPatients(p.value)
+        if (a.status === 'fulfilled') setAppointments(a.value)
+        if (al.status === 'fulfilled') setAlerts(al.value)
+        if (iv.status === 'fulfilled') setInterventions(iv.value)
 
-        if (!active) return
-
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Erreur lors du chargement des données.'
+        const failed = results.filter(
+          (r): r is PromiseRejectedResult => r.status === 'rejected'
         )
 
-      } finally {
+        setError(
+          failed.length === 0
+            ? null
+            : failed.length === results.length
+              ? friendlyError(failed[0].reason)
+              : 'Certaines données sont momentanément indisponibles.'
+        )
 
-        if (active) setLoading(false)
-
+        setLoading(false)
+        first = false
       }
+
+      if (active) timer = setTimeout(loadDashboard, REFRESH_MS)
     }
 
     loadDashboard()
 
     return () => {
       active = false
+      if (timer) clearTimeout(timer)
     }
 
   }, [])
 
-  // Informations de l'utilisateur connecté
-  const userName = user.name
-  const userTitle = user.title
-  const userInitials = user.initials
-  const userRole = user.role
+  // ------------------------------------------------
+  // Rendez-vous
+  // ------------------------------------------------
 
-  // Statistiques dynamiques
-  const totalPatients = patients.length
-  const totalAppointments = appointments.length
-  const totalAlerts = alerts.length
+  const now = nowKey()
+  const today = now.slice(0, 10)
 
-  const criticalAlerts = alerts.filter(
-    a => a.severity === 'Critique'
-  ).length
-
-  const monitoredPatients = patients.filter(
-    p => p.heartRate > 100
-  ).length
-
-  // Rendez-vous du jour
-  const today = new Date().toLocaleDateString('en-CA')
-
-  const todayAppointments = appointments.filter(
-    a => a.date === today
+  const activeAppointments = useMemo(
+    () => appointments.filter(a => !isInactive(a.status)),
+    [appointments]
   )
+
+  const todayAppointments = activeAppointments.filter(a => a.date === today)
+
+  // Prochains rendez-vous : à venir, du plus proche au plus lointain
+  const upcoming = useMemo(
+    () =>
+      activeAppointments
+        .filter(a => `${a.date} ${a.time}` >= now)
+        .sort((a, b) =>
+          `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+        )
+        .slice(0, 4),
+    [activeAppointments, now]
+  )
+
+  // ------------------------------------------------
+  // Alertes : une alerte par mesure du capteur, regroupées en incidents
+  // ------------------------------------------------
+
+  const incidents = useMemo(() => groupIncidents(alerts), [alerts])
+
+  const priorityIncidents = useMemo(
+    () =>
+      [...incidents].sort(
+        (a, b) =>
+          (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9) ||
+          b.lastTs - a.lastTs
+      ),
+    [incidents]
+  )
+
+  const criticalIncidents = incidents.filter(a => a.severity === 'Critique').length
+
+  // ------------------------------------------------
+  // Patients : risque du dossier + état actuel des constantes
+  // ------------------------------------------------
+
+  const watched = patients.filter(
+    p => p.risk === 'Critique' || p.risk === 'Élevé' || etatOf(p) !== 'Normal'
+  ).length
+
+  // État actuel d'abord, puis risque du dossier
+  const topPatients = useMemo(
+    () =>
+      [...patients]
+        .sort(
+          (a, b) =>
+            ETAT_ORDER[etatOf(a)] - ETAT_ORDER[etatOf(b)] ||
+            (RISK_ORDER[a.risk] ?? 9) - (RISK_ORDER[b.risk] ?? 9)
+        )
+        .slice(0, 4),
+    [patients]
+  )
+
+  // ------------------------------------------------
+  // Interventions en cours (workflow d'alerte)
+  // ------------------------------------------------
+
+  const openInterventions = useMemo(
+    () => interventions.filter(i => !isClosed(i.status)),
+    [interventions]
+  )
+
+  // ------------------------------------------------
+  // État des capteurs
+  // ------------------------------------------------
+
+  const lastMeasureTs = patients.reduce(
+    (max, p) => Math.max(max, p.lastSeenTs ?? 0),
+    0
+  )
+
+  const sensorsLive = capteurActif(lastMeasureTs || undefined)
 
   return (
     <>
@@ -134,15 +254,15 @@ export default function Dashboard({ go, user }: DashboardProps) {
         <div>
 
           <div className="eyebrow">
-            ESPACE {String(userRole)}
+            ESPACE {ROLE_LABEL[user.role] ?? String(user.role).toUpperCase()}
             <span className="live-pill">
               <i />
-              SYSTÈME OPÉRATIONNEL
+              {error && !loading ? 'DONNÉES PARTIELLES' : 'SYSTÈME OPÉRATIONNEL'}
             </span>
           </div>
 
           <h2>
-            Bonjour, {userTitle} {userName} <span>✦</span>
+            Bonjour, {user.name} <span>✦</span>
           </h2>
 
           <p>
@@ -165,11 +285,8 @@ export default function Dashboard({ go, user }: DashboardProps) {
       {/* ERREUR API */}
 
       {error && (
-        <div className="panel" style={{ padding: 16, marginBottom: 20 }}>
-          <AlertTriangle size={17} color="#dc2626" />
-          <span style={{ color: '#dc2626', marginLeft: 8 }}>
-            {error}
-          </span>
+        <div className="empty">
+          <AlertTriangle size={17} /> {error}
         </div>
       )}
 
@@ -181,10 +298,10 @@ export default function Dashboard({ go, user }: DashboardProps) {
         <Stat
           icon={<Users />}
           label="Patients suivis"
-          value={loading ? '...' : String(totalPatients)}
-          change="Données API"
+          value={loading ? '...' : String(patients.length)}
+          change={loading ? '—' : `${watched} à surveiller`}
           tone="blue"
-          foot="Patients enregistrés"
+          foot="Risque élevé ou constantes hors normes"
         />
 
         <Stat
@@ -193,25 +310,25 @@ export default function Dashboard({ go, user }: DashboardProps) {
           value={loading ? '...' : String(todayAppointments.length)}
           change="Planning"
           tone="purple"
-          foot={`${totalAppointments} rendez-vous au total`}
+          foot={`${activeAppointments.length} rendez-vous actifs`}
         />
 
         <Stat
-          icon={<HeartPulse />}
-          label="Patients sous surveillance"
-          value={loading ? '...' : String(monitoredPatients)}
-          change="Mesures disponibles"
+          icon={<Ambulance />}
+          label="Interventions en cours"
+          value={loading ? '...' : String(openInterventions.length)}
+          change="Urgences"
           tone="teal"
-          foot="Fréquence cardiaque supérieure à 100 bpm"
+          foot="Prises en charge non clôturées"
         />
 
         <Stat
           icon={<AlertTriangle />}
-          label="Alertes à traiter"
-          value={loading ? '...' : String(totalAlerts)}
-          change={`${criticalAlerts} critiques`}
+          label="Incidents d'alerte"
+          value={loading ? '...' : String(incidents.length)}
+          change={`${criticalIncidents} critiques`}
           tone="red"
-          foot="Alertes reçues depuis le service"
+          foot={`${alerts.length} mesures anormales regroupées`}
         />
 
       </div>
@@ -242,7 +359,7 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
             <p>Chargement des alertes...</p>
 
-          ) : alerts.length === 0 ? (
+          ) : priorityIncidents.length === 0 ? (
 
             <p className="empty-state">
               Aucune alerte enregistrée.
@@ -250,7 +367,7 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
           ) : (
 
-            alerts.slice(0, 3).map(a => (
+            priorityIncidents.slice(0, 3).map(a => (
 
               <div className="alert-row" key={a.id}>
 
@@ -268,7 +385,10 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
                 <div className="alert-content">
 
-                  <b>{a.type}</b>
+                  <b>
+                    {a.type}
+                    {a.count > 1 ? ` · × ${a.count}` : ''}
+                  </b>
 
                   <span>{a.patient}</span>
 
@@ -308,8 +428,8 @@ export default function Dashboard({ go, user }: DashboardProps) {
         <section className="panel">
 
           <SectionTitle
-            title="Patients récemment suivis"
-            sub="Vue rapide de vos patients"
+            title="Patients prioritaires"
+            sub="Classés par état actuel puis par risque"
             action={
               <button
                 className="text-link"
@@ -329,7 +449,8 @@ export default function Dashboard({ go, user }: DashboardProps) {
                   <th>Patient</th>
                   <th>État de santé</th>
                   <th>Fréquence cardiaque</th>
-                  <th>Risque</th>
+                  <th>Risque du dossier</th>
+                  <th>État actuel</th>
                 </tr>
               </thead>
 
@@ -338,20 +459,20 @@ export default function Dashboard({ go, user }: DashboardProps) {
                 {loading ? (
 
                   <tr>
-                    <td colSpan={4}>Chargement...</td>
+                    <td colSpan={5}>Chargement...</td>
                   </tr>
 
-                ) : patients.length === 0 ? (
+                ) : topPatients.length === 0 ? (
 
                   <tr>
-                    <td colSpan={4}>
+                    <td colSpan={5}>
                       Aucun patient enregistré.
                     </td>
                   </tr>
 
                 ) : (
 
-                  patients.slice(0, 4).map(p => (
+                  topPatients.map(p => (
 
                     <tr key={p.id}>
 
@@ -377,7 +498,7 @@ export default function Dashboard({ go, user }: DashboardProps) {
                       <td>
                         <span className="heart-rate">
                           <HeartPulse size={14} />
-                          {p.heartRate} bpm
+                          {hasValue(p.heartRate) ? `${p.heartRate} bpm` : '—'}
                         </span>
                       </td>
 
@@ -397,6 +518,16 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
                       </td>
 
+                      <td>
+                        {hasMeasure(p) ? (
+                          <Badge tone={etatTone(etatOf(p))}>
+                            {etatOf(p)}
+                          </Badge>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+
                     </tr>
 
                   ))
@@ -414,7 +545,7 @@ export default function Dashboard({ go, user }: DashboardProps) {
       </div>
 
 
-      {/* RENDEZ-VOUS */}
+      {/* RENDEZ-VOUS ET INTERVENTIONS */}
 
       <div className="dashboard-grid lower-grid">
 
@@ -437,15 +568,15 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
             <p>Chargement des rendez-vous...</p>
 
-          ) : appointments.length === 0 ? (
+          ) : upcoming.length === 0 ? (
 
             <p className="empty-state">
-              Aucun rendez-vous enregistré.
+              Aucun rendez-vous à venir.
             </p>
 
           ) : (
 
-            appointments.slice(0, 4).map(a => (
+            upcoming.map(a => (
 
               <div className="agenda-row" key={a.id}>
 
@@ -473,6 +604,59 @@ export default function Dashboard({ go, user }: DashboardProps) {
 
         </section>
 
+        <section className="panel agenda-panel">
+
+          <SectionTitle
+            title="Interventions en cours"
+            sub="Prises en charge déclenchées par les alertes"
+            action={
+              <button
+                className="text-link"
+                onClick={() => go('interventions')}
+              >
+                Voir tout <ArrowRight size={14} />
+              </button>
+            }
+          />
+
+          {loading ? (
+
+            <p>Chargement des interventions...</p>
+
+          ) : openInterventions.length === 0 ? (
+
+            <p className="empty-state">
+              Aucune intervention en cours.
+            </p>
+
+          ) : (
+
+            openInterventions.slice(0, 4).map(f => (
+
+              <div className="agenda-row" key={f.id}>
+
+                <div className="time-block">
+                  <b>{f.id}</b>
+                  <small>{f.createdAt}</small>
+                </div>
+
+                <div className="agenda-info">
+                  <b>{f.patient}</b>
+                  <small>{f.trigger}</small>
+                </div>
+
+                <span className="agenda-status">
+                  {f.coverage}
+                </span>
+
+              </div>
+
+            ))
+
+          )}
+
+        </section>
+
       </div>
 
 
@@ -484,11 +668,19 @@ export default function Dashboard({ go, user }: DashboardProps) {
           <i className="pulse-dot" />
           {loading
             ? 'Synchronisation...'
-            : 'Données synchronisées'}
+            : `Actualisation automatique toutes les ${REFRESH_MS / 1000} s`}
+          {!loading && lastMeasureTs > 0 && (
+            <>
+              {' · '}
+              {sensorsLive ? 'Capteurs actifs' : 'Capteurs inactifs'}
+              {' '}
+              (dernière mesure {ageMesure(lastMeasureTs)})
+            </>
+          )}
         </span>
 
         <span>
-          Utilisateur : {userName} · {String(userRole)}
+          Utilisateur : {user.name} · {ROLE_LABEL[user.role] ?? String(user.role)}
         </span>
 
       </div>

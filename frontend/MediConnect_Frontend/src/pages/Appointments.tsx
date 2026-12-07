@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from 'react'
 
 import {
@@ -10,45 +9,42 @@ import {
   Search,
   X,
   CheckCircle2,
-  CalendarClock,
   UserRound,
   Stethoscope,
   ClipboardList,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react'
 
 import { api } from '../api/client'
 import type { Doctor } from '../api/client'
-
 import type { User } from '../api/auth'
-
-import type {
-  Appointment,
-  Patient,
-} from '../types'
+import type { Appointment, Patient } from '../types'
 
 import Badge from '../components/Badge'
 import SectionTitle from '../components/SectionTitle'
 
+// ------------------------------------------------
+// CONFIGURATION
+// ------------------------------------------------
 
-// Date locale au format YYYY-MM-DD
+const pad = (n: number) => String(n).padStart(2, '0')
+
 const today = () => {
   const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+const nowTime = () => {
+  const d = new Date()
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 
-// Créneaux proposés : toutes les 30 minutes
-const TIME_SLOTS = Array.from({ length: 20 }, (_, i) => {
-  const minutes = 8 * 60 + i * 30
-
-  const hours = Math.floor(minutes / 60)
-  const mins = minutes % 60
-
-  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
-})
-
+// Heures de consultation acceptées par le service REST (donnees.HEURES)
+const TIME_SLOTS = [
+  '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
+  '14:00', '14:30', '15:00', '15:30', '16:00',
+]
 
 type StatusFilter =
   | 'Tous'
@@ -56,12 +52,97 @@ type StatusFilter =
   | 'Confirmé'
   | 'Urgent'
   | 'Terminé'
+  | 'Annulé'
 
+const STATUS_FILTERS: StatusFilter[] = [
+  'Tous', 'En attente', 'Confirmé', 'Urgent', 'Terminé', 'Annulé',
+]
+
+const isUrgent = (status?: string) =>
+  ['urgent', 'urgence'].includes(status?.toLowerCase() ?? '')
+
+const isCancelled = (status?: string) =>
+  ['annulé', 'annule', 'cancelled', 'canceled'].includes(
+    status?.toLowerCase() ?? ''
+  )
+
+const isDone = (status?: string) =>
+  ['terminé', 'termine'].includes(status?.toLowerCase() ?? '')
+
+// Le rendez-vous est-il déjà passé (date + heure) ?
+const isPast = (a: Appointment) =>
+  a.date < today() || (a.date === today() && a.time <= nowTime())
+
+// Retire le préfixe technique « HTTP 409 – » des messages du serveur
+const cleanError = (e: unknown, fallback: string) =>
+  e instanceof Error ? e.message.replace(/^HTTP \d+\s*[–-]\s*/, '') : fallback
+
+// ------------------------------------------------
+// RÈGLES PAR RÔLE (cahier des charges : CRUD du portail patient)
+// ------------------------------------------------
+//
+// patient : crée, modifie (date/heure) et annule SES rendez-vous,
+//           sauf urgents, annulés, terminés ou passés.
+// medecin : voit SES rendez-vous, en crée pour ses patients, modifie
+//           (date/heure/motif) et annule, y compris les urgents.
+// admin   : voit tous les rendez-vous, mêmes droits que le médecin.
+//
+// Ces règles masquent les boutons. La Gateway doit les refuser aussi.
+
+type Rights = {
+  canEdit: boolean
+  canCancel: boolean
+  reason: string | null // raison affichée quand l'action est verrouillée
+}
+
+function rightsFor(a: Appointment, user: User): Rights {
+  const patient = user.role === 'patient'
+
+  if (isCancelled(a.status)) {
+    return { canEdit: false, canCancel: false, reason: 'Rendez-vous annulé.' }
+  }
+
+  if (isDone(a.status)) {
+    return { canEdit: false, canCancel: false, reason: 'Consultation terminée.' }
+  }
+
+  if (isPast(a)) {
+    return { canEdit: false, canCancel: false, reason: 'Rendez-vous passé.' }
+  }
+
+  // Un patient ne gère jamais le rendez-vous d'un autre patient
+  if (patient && String(a.patientId) !== String(user.patientId)) {
+    return { canEdit: false, canCancel: false, reason: null }
+  }
+
+  // Un médecin ne gère que ses propres rendez-vous
+  if (
+    user.role === 'medecin' &&
+    user.medecinId &&
+    String(a.medecinId) !== String(user.medecinId)
+  ) {
+    return { canEdit: false, canCancel: false, reason: null }
+  }
+
+  // Les urgences sont gérées par le personnel médical uniquement
+  if (isUrgent(a.status) && patient) {
+    return {
+      canEdit: false,
+      canCancel: false,
+      reason: 'Rendez-vous urgent géré par le personnel médical.',
+    }
+  }
+
+  return { canEdit: true, canCancel: true, reason: null }
+}
+
+// ------------------------------------------------
+// COMPOSANT PRINCIPAL
+// ------------------------------------------------
 
 export default function Appointments({ user }: { user: User }) {
-
   const isPatient = user.role === 'patient'
-  const isDoctor = Boolean(user.medecinId)
+  const isDoctor = user.role === 'medecin' && Boolean(user.medecinId)
 
   // Données
   const [items, setItems] = useState<Appointment[]>([])
@@ -75,71 +156,55 @@ export default function Appointments({ user }: { user: User }) {
 
   // Filtres
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] =
-    useState<StatusFilter>('Tous')
-
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('Tous')
   const [dateFilter, setDateFilter] = useState('')
 
-  // Modal
+  // Modal formulaire
   const [show, setShow] = useState(false)
   const [editId, setEditId] = useState<string | null>(null)
-
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
+  // Modal d'annulation
+  const [toCancel, setToCancel] = useState<Appointment | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+
   // Formulaire
-  const [patientId, setPatientId] = useState(
-    user.patientId ?? ''
-  )
-
-  const [medecinId, setMedecinId] = useState(
-    user.medecinId ?? ''
-  )
-
+  const [patientId, setPatientId] = useState(user.patientId ?? '')
+  const [medecinId, setMedecinId] = useState(user.medecinId ?? '')
   const [date, setDate] = useState(today())
   const [heure, setHeure] = useState('09:00')
-  const [motif, setMotif] = useState(
-    'Consultation de suivi'
-  )
+  const [motif, setMotif] = useState('Consultation de suivi')
+
+  // Créneaux libres donnés par le serveur
+  const [freeSlots, setFreeSlots] = useState<string[]>(TIME_SLOTS)
+  const [slotsLoading, setSlotsLoading] = useState(false)
 
   // ------------------------------------------------
-  // CHARGEMENT DES DONNÉES REST
+  // CHARGEMENT VIA L'API GATEWAY
   // ------------------------------------------------
 
   const load = async () => {
     try {
       setLoading(true)
-
-      const data = await api.appointments()
-
-      setItems(data)
+      setItems(await api.appointments())
       setError(null)
-
     } catch (e) {
-
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Impossible de charger les rendez-vous.'
-      )
-
+      setError(cleanError(e, 'Impossible de charger les rendez-vous.'))
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-
     let active = true
 
     async function initialize() {
-
       try {
-
         const [appointmentsData, patientsData, doctorsData] =
           await Promise.all([
             api.appointments(),
-            api.patients(),
+            api.patients(), // renvoie [] pour un patient
             api.doctors(),
           ])
 
@@ -149,7 +214,7 @@ export default function Appointments({ user }: { user: User }) {
         setPatients(patientsData)
         setDoctors(doctorsData)
 
-        if (!isPatient && !user.medecinId && patientsData[0]) {
+        if (!isPatient && patientsData[0]) {
           setPatientId(patientsData[0].id)
         }
 
@@ -158,21 +223,10 @@ export default function Appointments({ user }: { user: User }) {
         }
 
         setError(null)
-
       } catch (e) {
-
-        if (!active) return
-
-        setError(
-          e instanceof Error
-            ? e.message
-            : 'Erreur de chargement.'
-        )
-
+        if (active) setError(cleanError(e, 'Erreur de chargement.'))
       } finally {
-
         if (active) setLoading(false)
-
       }
     }
 
@@ -181,52 +235,126 @@ export default function Appointments({ user }: { user: User }) {
     return () => {
       active = false
     }
-
   }, [isPatient, user.medecinId])
 
+  // ------------------------------------------------
+  // RENDEZ-VOUS VISIBLES SELON LE RÔLE
+  // ------------------------------------------------
+
+  const visibleItems = useMemo(() => {
+    if (isPatient) {
+      if (!user.patientId) return []
+      return items.filter(a => String(a.patientId) === String(user.patientId))
+    }
+
+    if (isDoctor) {
+      return items.filter(a => String(a.medecinId) === String(user.medecinId))
+    }
+
+    return items // admin : tout
+  }, [items, isPatient, isDoctor, user.patientId, user.medecinId])
+
+  const editing = useMemo(
+    () => items.find(a => a.id === editId) ?? null,
+    [items, editId]
+  )
+
+  // ------------------------------------------------
+  // CRÉNEAUX : libres, occupés, passés
+  // ------------------------------------------------
+
+  useEffect(() => {
+    if (!show || !medecinId || !date) return
+
+    if (api.isDemo) {
+      // Démo : on déduit les créneaux occupés des rendez-vous connus
+      const taken = items
+        .filter(
+          a =>
+            a.id !== editId &&
+            a.medecinId === medecinId &&
+            a.date === date &&
+            !isCancelled(a.status)
+        )
+        .map(a => a.time)
+
+      setFreeSlots(TIME_SLOTS.filter(h => !taken.includes(h)))
+      return
+    }
+
+    let active = true
+    setSlotsLoading(true)
+
+    api
+      .slots(medecinId, date)
+      .then(list => {
+        if (!active) return
+
+        // En modification, le créneau actuel reste disponible
+        const own =
+          editing && editing.medecinId === medecinId && editing.date === date
+            ? [editing.time]
+            : []
+
+        setFreeSlots(
+          TIME_SLOTS.filter(h => list.includes(h) || own.includes(h))
+        )
+      })
+      .catch(() => {
+        // le serveur tranchera à l'enregistrement
+        if (active) setFreeSlots(TIME_SLOTS)
+      })
+      .finally(() => {
+        if (active) setSlotsLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [show, medecinId, date, editing, editId, items])
+
+  // Un créneau est indisponible s'il est occupé OU déjà passé aujourd'hui
+  const slotState = (slot: string): 'free' | 'occupied' | 'past' => {
+    if (date === today() && slot <= nowTime()) return 'past'
+    return freeSlots.includes(slot) ? 'free' : 'occupied'
+  }
+
+  const availableSlots = useMemo(
+    () => TIME_SLOTS.filter(s => slotState(s) === 'free'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [freeSlots, date]
+  )
+
+  // Garde une heure valide quand les créneaux changent
+  useEffect(() => {
+    if (!show) return
+    setHeure(h => (availableSlots.includes(h) ? h : availableSlots[0] ?? ''))
+  }, [availableSlots, show])
 
   // ------------------------------------------------
   // STATISTIQUES
   // ------------------------------------------------
 
   const stats = useMemo(() => {
-
     const t = today()
 
-    const todayItems = items.filter(
-      a => a.date === t
-    )
-
     return {
-      today: todayItems.length,
-
-      pending: items.filter(
-        a => a.status === 'En attente'
-      ).length,
-
-      confirmed: items.filter(
-        a => a.status === 'Confirmé'
-      ).length,
-
-      urgent: items.filter(
-        a => a.status === 'Urgent'
-      ).length,
+      today: visibleItems.filter(a => a.date === t).length,
+      pending: visibleItems.filter(a => a.status === 'En attente').length,
+      confirmed: visibleItems.filter(a => a.status === 'Confirmé').length,
+      urgent: visibleItems.filter(a => isUrgent(a.status)).length,
     }
-
-  }, [items])
-
+  }, [visibleItems])
 
   // ------------------------------------------------
   // RECHERCHE ET FILTRES
   // ------------------------------------------------
 
   const filteredItems = useMemo(() => {
-
     const normalized = search.trim().toLowerCase()
 
-    return [...items]
+    return [...visibleItems]
       .filter(a => {
-
         const matchesSearch =
           !normalized ||
           a.patient?.toLowerCase().includes(normalized) ||
@@ -235,82 +363,56 @@ export default function Appointments({ user }: { user: User }) {
           a.motif?.toLowerCase().includes(normalized) ||
           String(a.id).toLowerCase().includes(normalized)
 
+        const s = a.status?.toLowerCase() ?? ''
+
         const matchesStatus =
           statusFilter === 'Tous' ||
-          a.status === statusFilter
+          s === statusFilter.toLowerCase() ||
+          (statusFilter === 'Urgent' && s === 'urgence') ||
+          (statusFilter === 'Confirmé' &&
+            ['confirme', 'confirmé', 'planifie'].includes(s)) ||
+          (statusFilter === 'En attente' &&
+            ['en attente', 'en_attente'].includes(s)) ||
+          (statusFilter === 'Annulé' && isCancelled(s))
 
-        const matchesDate =
-          !dateFilter || a.date === dateFilter
+        const matchesDate = !dateFilter || a.date === dateFilter
 
-        return (
-          matchesSearch &&
-          matchesStatus &&
-          matchesDate
-        )
+        return matchesSearch && matchesStatus && matchesDate
       })
       .sort((a, b) =>
-        `${a.date} ${a.time}`.localeCompare(
-          `${b.date} ${b.time}`
-        )
+        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
       )
-
-  }, [items, search, statusFilter, dateFilter])
-
+  }, [visibleItems, search, statusFilter, dateFilter])
 
   // ------------------------------------------------
-  // DISPONIBILITÉS
-  // ------------------------------------------------
-
-  const occupiedSlots = useMemo(() => {
-
-    return items
-      .filter(a =>
-        a.date === date &&
-        a.medecinId === medecinId &&
-        a.status !== 'Terminé' &&
-        a.id !== editId
-      )
-      .map(a => a.time)
-
-  }, [items, date, medecinId, editId])
-
-
-  const availableSlots = TIME_SLOTS.filter(
-    slot => !occupiedSlots.includes(slot)
-  )
-
-
-  // ------------------------------------------------
-  // CRÉATION
+  // NOUVEAU RENDEZ-VOUS
   // ------------------------------------------------
 
   const openCreate = () => {
-
     setEditId(null)
     setFormError(null)
     setInfo(null)
 
-    setPatientId(user.patientId ?? (
-      patients[0]?.id ?? ''
-    ))
-
-    setMedecinId(user.medecinId ?? (
-      doctors[0]?.id ?? ''
-    ))
+    setPatientId(user.patientId ?? patients[0]?.id ?? '')
+    setMedecinId(user.medecinId ?? doctors[0]?.id ?? '')
 
     setDate(today())
-    setHeure('09:00')
+    setHeure('')
     setMotif('Consultation de suivi')
-
     setShow(true)
   }
 
-
   // ------------------------------------------------
-  // MODIFICATION
+  // MODIFIER UN RENDEZ-VOUS
   // ------------------------------------------------
 
   const openEdit = (a: Appointment) => {
+    const r = rightsFor(a, user)
+
+    if (!r.canEdit) {
+      setInfo(r.reason ?? 'Vous ne pouvez pas modifier ce rendez-vous.')
+      return
+    }
 
     setEditId(a.id)
     setFormError(null)
@@ -318,7 +420,6 @@ export default function Appointments({ user }: { user: User }) {
 
     setPatientId(a.patientId ?? '')
     setMedecinId(a.medecinId ?? '')
-
     setDate(a.date)
     setHeure(a.time)
     setMotif(a.motif ?? '')
@@ -326,17 +427,21 @@ export default function Appointments({ user }: { user: User }) {
     setShow(true)
   }
 
-
   // ------------------------------------------------
-  // ENREGISTREMENT
+  // ENREGISTRER
   // ------------------------------------------------
 
-  const save = async () => {
+  const save = async (e?: React.FormEvent) => {
+    e?.preventDefault()
 
-    const m = motif.trim()
+    const effectivePatientId = isPatient ? user.patientId ?? '' : patientId
 
-    if (!patientId) {
-      setFormError('Veuillez sélectionner un patient.')
+    if (!effectivePatientId) {
+      setFormError(
+        isPatient
+          ? 'Patient introuvable. Vérifiez votre profil.'
+          : 'Veuillez sélectionner un patient.'
+      )
       return
     }
 
@@ -345,8 +450,8 @@ export default function Appointments({ user }: { user: User }) {
       return
     }
 
-    if (!date || !heure) {
-      setFormError('Date et heure obligatoires.')
+    if (!date) {
+      setFormError('La date est obligatoire.')
       return
     }
 
@@ -355,8 +460,8 @@ export default function Appointments({ user }: { user: User }) {
       return
     }
 
-    if (m.length < 3) {
-      setFormError('Le motif doit contenir au moins 3 caractères.')
+    if (!heure) {
+      setFormError('Aucun créneau disponible à cette date. Choisissez un autre jour.')
       return
     }
 
@@ -365,8 +470,16 @@ export default function Appointments({ user }: { user: User }) {
       return
     }
 
-    if (occupiedSlots.includes(heure)) {
-      setFormError('Ce créneau semble déjà occupé. Choisissez-en un autre.')
+    if (slotState(heure) !== 'free') {
+      setFormError('Ce créneau n’est plus disponible. Choisissez-en un autre.')
+      return
+    }
+
+    // Le patient ne modifie jamais le motif d'un rendez-vous existant
+    const motifLocked = isPatient && Boolean(editId)
+
+    if (!motifLocked && motif.trim().length < 3) {
+      setFormError('Le motif doit contenir au moins 3 caractères.')
       return
     }
 
@@ -374,8 +487,10 @@ export default function Appointments({ user }: { user: User }) {
     setFormError(null)
     setInfo(null)
 
+    const m = motif.trim()
+
     const payload = {
-      patient_id: patientId,
+      patient_id: effectivePatientId,
       medecin_id: medecinId,
       date,
       heure,
@@ -383,38 +498,30 @@ export default function Appointments({ user }: { user: User }) {
     }
 
     try {
-
       if (api.isDemo) {
-
-        const p = patients.find(x => x.id === patientId)
+        const p = patients.find(x => x.id === effectivePatientId)
         const d = doctors.find(x => x.id === medecinId)
+        const old = items.find(x => x.id === editId)
 
         const row: Appointment = {
           id: editId ?? String(Date.now()),
-
-          patient: p?.name ?? patientId,
-          doctor: d?.nom ?? medecinId,
-          department: d?.specialite ?? '—',
-
+          patient: p?.name ?? old?.patient ?? user.name,
+          doctor: d?.nom ?? old?.doctor ?? medecinId,
+          department: d?.specialite ?? old?.department ?? '—',
           date,
           time: heure,
-          status: 'En attente',
-
-          patientId,
+          status: old?.status ?? 'En attente',
+          patientId: effectivePatientId,
           medecinId,
-          motif: m,
+          motif: motifLocked ? old?.motif : m,
         }
 
         setItems(previous =>
           editId
-            ? previous.map(x =>
-                x.id === editId ? row : x
-              )
+            ? previous.map(x => (x.id === editId ? row : x))
             : [row, ...previous]
         )
-
       } else {
-
         if (editId) {
           await api.updateAppointment(editId, payload)
         } else {
@@ -425,93 +532,77 @@ export default function Appointments({ user }: { user: User }) {
       }
 
       setShow(false)
-
       setInfo(
         editId
-          ? 'Rendez-vous modifié avec succès.'
-          : 'Demande de rendez-vous créée avec succès.'
+          ? 'Le rendez-vous a été modifié.'
+          : 'Le rendez-vous a été enregistré.'
       )
-
     } catch (e) {
-
-      setFormError(
-        e instanceof Error
-          ? e.message
-          : 'Erreur lors de l’enregistrement.'
-      )
-
+      setFormError(cleanError(e, 'Erreur lors de l’enregistrement.'))
     } finally {
-
       setSaving(false)
-
     }
   }
 
-
   // ------------------------------------------------
-  // ANNULATION
+  // ANNULER UN RENDEZ-VOUS
   // ------------------------------------------------
 
-  const cancel = async (a: Appointment) => {
+  const askCancel = (a: Appointment) => {
+    const r = rightsFor(a, user)
 
-    if (
-      !window.confirm(
-        `Voulez-vous vraiment annuler le rendez-vous n°${a.id} avec ${a.patient} ?`
-      )
-    ) return
+    if (!r.canCancel) {
+      setInfo(r.reason ?? 'Vous ne pouvez pas annuler ce rendez-vous.')
+      return
+    }
+
+    setToCancel(a)
+  }
+
+  const confirmCancel = async () => {
+    if (!toCancel) return
+
+    setCancelling(true)
 
     try {
-
       if (api.isDemo) {
-
         setItems(previous =>
-          previous.filter(x => x.id !== a.id)
+          previous.map(x =>
+            x.id === toCancel.id ? { ...x, status: 'Annulé' } : x
+          )
         )
-
       } else {
-
-        await api.deleteAppointment(a.id)
+        // Le service REST conserve le rendez-vous avec le statut « Annulé »
+        await api.deleteAppointment(toCancel.id)
         await load()
-
       }
 
-      setInfo(`Rendez-vous n°${a.id} supprimé.`)
-
+      setInfo('Le rendez-vous a été annulé.')
     } catch (e) {
-
-      setInfo(
-        `Échec de l'annulation : ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      )
-
+      setInfo(`Échec de l'annulation : ${cleanError(e, 'erreur inconnue')}`)
+    } finally {
+      setCancelling(false)
+      setToCancel(null)
     }
   }
 
-
   // ------------------------------------------------
-  // STATUTS
+  // COULEUR DU STATUT
   // ------------------------------------------------
 
   const tone = (s: Appointment['status']) => {
+    if (isUrgent(s)) return 'danger'
+    if (isCancelled(s)) return 'neutral'
 
     switch (s) {
-
-      case 'Urgent':
-        return 'danger'
-
       case 'Confirmé':
         return 'success'
-
       case 'Terminé':
         return 'neutral'
-
       default:
         return 'warning'
-
     }
   }
-
 
   // ------------------------------------------------
   // AFFICHAGE
@@ -519,37 +610,33 @@ export default function Appointments({ user }: { user: User }) {
 
   return (
     <>
-
-      {/* EN-TÊTE */}
-
       <SectionTitle
-        title="Gestion des rendez-vous"
+        title={
+          isPatient
+            ? 'Mes rendez-vous'
+            : isDoctor
+              ? 'Mon planning'
+              : 'Gestion des rendez-vous'
+        }
         sub={
           isPatient
-            ? 'Consultez et gérez vos consultations médicales.'
-            : 'Organisez les consultations et gérez votre planning médical.'
+            ? 'Prenez, modifiez ou annulez vos consultations.'
+            : isDoctor
+              ? 'Vos consultations et celles de vos patients.'
+              : 'Organisez les consultations de tous les médecins.'
         }
         action={
-          <button
-            className="btn primary"
-            onClick={openCreate}
-          >
+          <button type="button" className="btn primary" onClick={openCreate}>
             <Plus size={17} />
             Nouveau rendez-vous
           </button>
         }
       />
 
-
-      {/* NOTIFICATIONS */}
-
       {info && (
         <div className="page-hint">
           {info}
-          <button
-            onClick={() => setInfo(null)}
-            title="Fermer"
-          >
+          <button type="button" onClick={() => setInfo(null)} title="Fermer">
             <X size={14} />
           </button>
         </div>
@@ -558,71 +645,42 @@ export default function Appointments({ user }: { user: User }) {
       {error && (
         <div className="empty">
           {error}
-          <button className="btn secondary" onClick={load}>
+          <button type="button" className="btn secondary" onClick={load}>
             Réessayer
           </button>
         </div>
       )}
 
-
       {/* STATISTIQUES */}
 
       <div className="stats-grid compact">
-
-        <Mini
-          label="Aujourd'hui"
-          value={String(stats.today)}
-          icon={<CalendarDays />}
-        />
-
-        <Mini
-          label="En attente"
-          value={String(stats.pending)}
-          icon={<Clock3 />}
-        />
-
-        <Mini
-          label="Confirmés"
-          value={String(stats.confirmed)}
-          icon={<CheckCircle2 />}
-        />
-
-        <Mini
-          label="Urgents"
-          value={String(stats.urgent)}
-          icon={<AlertTriangleIcon />}
-        />
-
+        <Mini label="Aujourd'hui" value={String(stats.today)} icon={<CalendarDays />} />
+        <Mini label="En attente" value={String(stats.pending)} icon={<Clock3 />} />
+        <Mini label="Confirmés" value={String(stats.confirmed)} icon={<CheckCircle2 />} />
+        <Mini label="Urgents" value={String(stats.urgent)} icon={<AlertTriangle />} />
       </div>
 
-
-      {/* PLANNING */}
+      {/* LISTE */}
 
       <section className="panel">
-
         <div className="panel-head">
-
           <div>
-            <h3>Planning des consultations</h3>
-            <p>
-              {filteredItems.length} rendez-vous affichés
-            </p>
+            <h3>{isPatient ? 'Mes consultations' : 'Planning des consultations'}</h3>
+            <p>{filteredItems.length} rendez-vous affichés</p>
           </div>
-
         </div>
 
-
-        {/* RECHERCHE ET FILTRES */}
-
         <div className="appointment-filters">
-
           <div className="appointment-search">
             <Search size={17} />
-
             <input
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="Rechercher un patient, médecin ou motif..."
+              placeholder={
+                isPatient
+                  ? 'Rechercher un médecin ou un motif...'
+                  : 'Rechercher un patient, médecin ou motif...'
+              }
             />
           </div>
 
@@ -635,6 +693,7 @@ export default function Appointments({ user }: { user: User }) {
 
           {dateFilter && (
             <button
+              type="button"
               className="btn secondary"
               onClick={() => setDateFilter('')}
             >
@@ -642,25 +701,12 @@ export default function Appointments({ user }: { user: User }) {
               Effacer
             </button>
           )}
-
         </div>
 
-
-        {/* FILTRES PAR STATUT */}
-
         <div className="appointment-tabs">
-
-          {(
-            [
-              'Tous',
-              'En attente',
-              'Confirmé',
-              'Urgent',
-              'Terminé',
-            ] as StatusFilter[]
-          ).map(status => (
-
+          {STATUS_FILTERS.map(status => (
             <button
+              type="button"
               key={status}
               className={
                 statusFilter === status
@@ -671,224 +717,179 @@ export default function Appointments({ user }: { user: User }) {
             >
               {status}
             </button>
-
           ))}
-
         </div>
 
-
-        {/* LISTE */}
-
         {loading ? (
-
-          <div className="empty">
-            Chargement des rendez-vous...
-          </div>
-
+          <div className="empty">Chargement des rendez-vous...</div>
         ) : filteredItems.length === 0 ? (
-
           <div className="empty">
             Aucun rendez-vous ne correspond à votre recherche.
           </div>
-
         ) : (
-
           <div className="appointments-list">
+            {filteredItems.map(a => {
+              const urgent = isUrgent(a.status)
+              const r = rightsFor(a, user)
 
-            {filteredItems.map(a => (
-
-              <div
-                className="appointment-card"
-                key={a.id}
-              >
-
-                <div className="date-tile">
-                  <b>{a.time}</b>
-                  <small>{a.date}</small>
-                </div>
-
-
-                <div className="appointment-main">
-
-                  <b>{a.patient}</b>
-
-                  <span>
-                    <Stethoscope size={13} />
-                    {a.department} · {a.doctor}
-                  </span>
-
-                  <small>
-                    <ClipboardList size={12} />
-                    RDV n°{a.id}
-                    {a.motif ? ` · ${a.motif}` : ''}
-                  </small>
-
-                </div>
-
-
-                <Badge tone={tone(a.status)}>
-                  {a.status}
-                </Badge>
-
-
-                {/* ACTIONS */}
-
-                {a.status !== 'Terminé' && (
-
-                  <div className="appointment-actions">
-
-                    <button
-                      className="kebab"
-                      title="Modifier le rendez-vous"
-                      onClick={() => openEdit(a)}
-                    >
-                      <Pencil size={16} />
-                    </button>
-
-                    <button
-                      className="kebab"
-                      title="Annuler le rendez-vous"
-                      onClick={() => cancel(a)}
-                    >
-                      <Trash2 size={17} />
-                    </button>
-
+              return (
+                <div className="appointment-card" key={a.id}>
+                  <div className="date-tile">
+                    <b>{a.time}</b>
+                    <small>{a.date}</small>
                   </div>
 
-                )}
+                  <div className="appointment-main">
+                    <b>{isPatient ? a.doctor : a.patient}</b>
 
-              </div>
+                    <span>
+                      <Stethoscope size={13} />
+                      {isPatient
+                        ? a.department
+                        : isDoctor
+                          ? a.department
+                          : `${a.department} · ${a.doctor}`}
+                    </span>
 
-            ))}
+                    <small>
+                      <ClipboardList size={12} />
+                      RDV n°{a.id}
+                      {a.motif ? ` · ${a.motif}` : ''}
+                    </small>
 
+                    {urgent && isPatient && (
+                      <small className="urgent-notice">
+                        <AlertTriangle size={13} />
+                        Rendez-vous urgent géré par le personnel médical
+                      </small>
+                    )}
+                  </div>
+
+                  <Badge tone={tone(a.status)}>{a.status}</Badge>
+
+                  {(r.canEdit || r.canCancel) ? (
+                    <div className="appointment-actions">
+                      {r.canEdit && (
+                        <button
+                          type="button"
+                          className="kebab"
+                          title={
+                            isPatient
+                              ? 'Modifier la date et l’heure'
+                              : 'Modifier le rendez-vous'
+                          }
+                          onClick={() => openEdit(a)}
+                        >
+                          <Pencil size={16} />
+                        </button>
+                      )}
+
+                      {r.canCancel && (
+                        <button
+                          type="button"
+                          className="kebab"
+                          title="Annuler le rendez-vous"
+                          onClick={() => askCancel(a)}
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    r.reason && (
+                      <span className="muted" title={r.reason}>
+                        <Lock size={14} />
+                      </span>
+                    )
+                  )}
+                </div>
+              )
+            })}
           </div>
-
         )}
-
       </section>
 
-
-      {/* MODAL DE CRÉATION / MODIFICATION */}
+      {/* MODAL FORMULAIRE */}
 
       {show && (
-
         <div
           className="modal-backdrop"
           onClick={() => !saving && setShow(false)}
         >
-
-          <div
+          <form
+            onSubmit={save}
             className="modal appointment-modal"
             onClick={e => e.stopPropagation()}
           >
-
             <div className="modal-head">
-
               <div>
-
-                <h3>
-                  {editId
-                    ? 'Modifier le rendez-vous'
-                    : 'Nouvelle consultation'}
-                </h3>
-
+                <h3>{editId ? 'Modifier le rendez-vous' : 'Nouvelle consultation'}</h3>
                 <p>
                   {editId
-                    ? `Modification du rendez-vous n°${editId}`
+                    ? isPatient
+                      ? 'Modifiez la date et l’heure.'
+                      : 'Modifiez la date, l’heure ou le motif.'
                     : 'Choisissez un médecin et un créneau disponible.'}
                 </p>
-
               </div>
 
               <button
+                type="button"
                 onClick={() => setShow(false)}
                 disabled={saving}
                 title="Fermer"
               >
                 <X size={19} />
               </button>
-
             </div>
 
-
-            {/* PATIENT */}
+            {/* PATIENT : choix pour médecin/admin, fixe pour le patient */}
 
             {!isPatient ? (
-
               <label>
                 <span>Patient</span>
-
                 <select
                   value={patientId}
                   onChange={e => setPatientId(e.target.value)}
                   disabled={!!editId}
                 >
-
-                  <option value="">
-                    Sélectionner un patient
-                  </option>
-
+                  <option value="">Sélectionner un patient</option>
                   {patients.map(p => (
-
-                    <option
-                      key={p.id}
-                      value={p.id}
-                    >
+                    <option key={p.id} value={p.id}>
                       {p.name} ({p.id})
                     </option>
-
                   ))}
-
                 </select>
-
               </label>
-
             ) : (
-
               <div className="appointment-user-info">
                 <UserRound size={17} />
                 Patient connecté : {user.name}
               </div>
-
             )}
 
-
-            {/* MÉDECIN */}
+            {/* MÉDECIN : fixe pour un médecin, ou en modification */}
 
             <label>
               <span>Médecin</span>
-
               <select
                 value={medecinId}
                 onChange={e => setMedecinId(e.target.value)}
                 disabled={!!editId || isDoctor}
               >
-
-                <option value="">
-                  Sélectionner un médecin
-                </option>
-
+                <option value="">Sélectionner un médecin</option>
                 {doctors.map(d => (
-
-                  <option
-                    key={d.id}
-                    value={d.id}
-                  >
+                  <option key={d.id} value={d.id}>
                     {d.nom} · {d.specialite}
                   </option>
-
                 ))}
-
               </select>
-
             </label>
-
 
             {/* DATE */}
 
             <label>
               <span>Date de consultation</span>
-
               <input
                 type="date"
                 value={date}
@@ -898,37 +899,31 @@ export default function Appointments({ user }: { user: User }) {
                   setFormError(null)
                 }}
               />
-
             </label>
 
-
-            {/* CRÉNEAUX DISPONIBLES */}
+            {/* CRÉNEAUX */}
 
             <div className="availability-section">
-
               <div className="availability-title">
                 <Clock3 size={16} />
                 <b>Créneaux disponibles</b>
               </div>
 
               <div className="availability-grid">
-
                 {TIME_SLOTS.map(slot => {
-
-                  const occupied = occupiedSlots.includes(slot)
+                  const state = slotState(slot)
 
                   return (
-
                     <button
                       type="button"
                       key={slot}
-                      disabled={occupied}
+                      disabled={state !== 'free' || slotsLoading}
                       className={
                         heure === slot
                           ? 'time-slot selected'
-                          : occupied
-                          ? 'time-slot occupied'
-                          : 'time-slot'
+                          : state !== 'free'
+                            ? 'time-slot occupied'
+                            : 'time-slot'
                       }
                       onClick={() => {
                         setHeure(slot)
@@ -936,93 +931,125 @@ export default function Appointments({ user }: { user: User }) {
                       }}
                     >
                       {slot}
-                      {occupied && <span>Occupé</span>}
+                      {state === 'occupied' && <span>Occupé</span>}
+                      {state === 'past' && <span>Passé</span>}
                     </button>
-
                   )
-
                 })}
-
               </div>
 
               <small className="availability-note">
-                Les horaires occupés sont désactivés.
-                La réservation reste soumise à la validation du serveur.
+                {slotsLoading
+                  ? 'Vérification des disponibilités...'
+                  : 'Les créneaux occupés ou passés sont désactivés.'}
               </small>
-
             </div>
 
+            {/* MOTIF : modifiable sauf pour un patient en modification */}
 
-            {/* MOTIF */}
-
-            <label>
-              <span>Motif de consultation</span>
-
-              <input
-                value={motif}
-                onChange={e => setMotif(e.target.value)}
-                placeholder="Ex. Consultation de suivi..."
-                maxLength={200}
-              />
-
-            </label>
-
-
-            {/* ERREUR */}
-
-            {formError && (
-              <div className="demo-warning">
-                {formError}
+            {!(isPatient && editId) ? (
+              <label>
+                <span>Motif de consultation</span>
+                <input
+                  value={motif}
+                  onChange={e => setMotif(e.target.value)}
+                  placeholder="Ex. Consultation de suivi..."
+                  maxLength={200}
+                />
+              </label>
+            ) : (
+              <div className="appointment-user-info">
+                <ClipboardList size={17} />
+                Motif conservé : {motif || 'Non renseigné'}
               </div>
             )}
 
-
-            {/* ACTIONS */}
+            {formError && <div className="demo-warning">{formError}</div>}
 
             <div className="modal-actions">
-
               <button
+                type="button"
                 className="btn secondary"
                 onClick={() => setShow(false)}
                 disabled={saving}
               >
-                Annuler
+                Fermer
               </button>
 
               <button
+                type="submit"
                 className="btn primary"
-                onClick={save}
-                disabled={saving}
+                disabled={saving || slotsLoading}
               >
                 {saving
                   ? 'Enregistrement...'
                   : editId
-                  ? 'Enregistrer les modifications'
-                  : 'Confirmer la demande'}
+                    ? 'Enregistrer les modifications'
+                    : isPatient
+                      ? 'Confirmer la demande'
+                      : 'Créer le rendez-vous'}
               </button>
-
             </div>
 
-
             {api.isDemo && (
-
               <small className="demo-warning">
                 Mode démonstration : les modifications ne sont pas
                 enregistrées dans le backend.
               </small>
-
             )}
-
-          </div>
-
+          </form>
         </div>
-
       )}
 
+      {/* MODAL CONFIRMATION D'ANNULATION */}
+
+      {toCancel && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !cancelling && setToCancel(null)}
+        >
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h3>Annuler le rendez-vous ?</h3>
+                <p>
+                  {toCancel.date} à {toCancel.time} ·{' '}
+                  {isPatient ? toCancel.doctor : toCancel.patient}
+                </p>
+              </div>
+            </div>
+
+            {isUrgent(toCancel.status) && (
+              <div className="demo-warning">
+                Ce rendez-vous est marqué urgent. Confirmez-vous l’annulation ?
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setToCancel(null)}
+                disabled={cancelling}
+              >
+                Garder
+              </button>
+
+              <button
+                type="button"
+                className="btn primary"
+                onClick={confirmCancel}
+                disabled={cancelling}
+              >
+                {cancelling ? 'Annulation...' : 'Oui, annuler'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }
-
 
 // ------------------------------------------------
 // CARTE STATISTIQUE
@@ -1037,34 +1064,14 @@ function Mini({
   value: string
   icon: React.ReactNode
 }) {
-
   return (
-
     <div className="stat-card mini-stat">
-
       <div className="stat-top">
-
-        <div className="stat-icon blue">
-          {icon}
-        </div>
-
+        <div className="stat-icon blue">{icon}</div>
       </div>
 
-      <div className="stat-value">
-        {value}
-      </div>
-
-      <div className="stat-label">
-        {label}
-      </div>
-
+      <div className="stat-value">{value}</div>
+      <div className="stat-label">{label}</div>
     </div>
-
   )
-}
-
-
-// Icône d'urgence
-function AlertTriangleIcon() {
-  return <CalendarClock />
 }

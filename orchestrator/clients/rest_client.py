@@ -2,7 +2,7 @@ import os
 
 import httpx
 
-REST_URL = os.getenv("REST_URL", "http://127.0.0.1:8082/api/v1")
+REST_URL = os.getenv("REST_URL", "http://rest:8082/api/v1")
 
 
 class RestClient:

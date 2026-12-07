@@ -1,10 +1,11 @@
+import datetime as dt
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from alert_store import store
@@ -22,7 +23,7 @@ def boucle_ecoute():
         try:
             ecoute["statut"] = "en_ecoute"
             for alerte in grpc_client.suivre_alertes():
-                store.add(alerte)  # <-- conservée pour le tableau de bord
+                store.add(alerte)  # conservée pour le tableau de bord
                 lance = orchestrateur.recevoir_alerte(alerte)
                 print(f"[gRPC] {alerte['niveau']} patient {alerte['patient_id']} : "
                       f"{'workflow lancé' if lance else 'ignorée'}")
@@ -52,10 +53,19 @@ class DeclenchementRequest(BaseModel):
     niveau: str = Field(default="CRITIQUE", pattern="^(CRITIQUE|AVERTISSEMENT)$")
 
 
+class VerificationRequest(BaseModel):
+    patient_id: str = Field(pattern=r"^[0-9]{8}$", examples=["12345678"])
+    code_acte: str = Field(default="C", pattern=r"^[A-Z]{1,3}[0-9]{0,3}$", examples=["C", "K50"])
+
+
+# ---------- Technique ----------
+
 @app.get("/api/v1/sante", tags=["Technique"])
 def sante():
     return {"service": "orchestrateur", "ecoute_grpc": ecoute}
 
+
+# ---------- Alertes et mesures du capteur ----------
 
 @app.get("/api/v1/alertes", tags=["Alertes"])
 def alertes(
@@ -65,6 +75,24 @@ def alertes(
     """Dernières alertes reçues des capteurs, de la plus récente à la plus ancienne."""
     return store.latest(limit, patient_id)
 
+
+@app.get("/api/v1/mesures", tags=["Alertes"])
+@app.get("/api/v1/measures", tags=["Alertes"], include_in_schema=False)   # alias utilisé par le frontend
+def mesures(ids: str = Query(..., description="Identifiants patients séparés par des virgules")):
+    """Dernière mesure connue de chaque patient demandé (via gRPC).
+    Un patient sans mesure, ou un service gRPC arrêté, n'empêche pas de répondre pour les autres."""
+    resultat = []
+    for pid in [i.strip() for i in ids.split(",") if i.strip()][:20]:
+        try:
+            m = grpc_client.derniere_mesure(pid)
+        except Exception:
+            continue
+        if m:
+            resultat.append(m)
+    return resultat
+
+
+# ---------- Workflows ----------
 
 @app.post("/api/v1/workflows/declencher", status_code=201, tags=["Workflows"])
 def declencher(demande: DeclenchementRequest):
@@ -88,12 +116,42 @@ def detail(run_id: str):
     if run is None:
         raise HTTPException(status_code=404, detail="Workflow introuvable")
     return run
-@app.get("/api/v1/mesures", tags=["Alertes"])
-def mesures(ids: str = Query(..., description="Identifiants patients séparés par des virgules")):
-    """Dernière mesure connue de chaque patient demandé."""
-    resultat = []
-    for pid in [i.strip() for i in ids.split(",") if i.strip()][:20]:
-        m = grpc_client.derniere_mesure(pid)
-        if m:
-            resultat.append(m)
+
+
+# ---------- Assurance (SOAP) : le navigateur ne parle pas SOAP, l'orchestrateur sert d'interface ----------
+
+VERIFICATIONS: dict[str, dict] = {}     # dernière vérification manuelle de chaque patient
+
+
+@app.post("/api/v1/assurance/verifier", tags=["Assurance (SOAP)"])
+def verifier_droits(demande: VerificationRequest):
+    """Vérifie les droits CNAM d'un patient pour un acte (opération SOAP VerifierDroitsCNAM)."""
+    try:
+        droits = orchestrateur._soap().verifier_droits(demande.patient_id, demande.code_acte)
+    except Exception as exc:
+        print(f"[SOAP] verifier_droits en échec : {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="Service d'assurance (SOAP) indisponible.")
+    resultat = {
+        "patient_id": demande.patient_id,
+        "code_acte": demande.code_acte,
+        **droits,
+        "verifie_le": dt.datetime.now().isoformat(timespec="seconds"),
+    }
+    VERIFICATIONS[demande.patient_id] = resultat
     return resultat
+
+
+@app.get("/api/v1/assurance/verifications", tags=["Assurance (SOAP)"])
+def verifications():
+    """Dernière vérification manuelle de chaque patient."""
+    return list(VERIFICATIONS.values())
+
+
+@app.get("/api/v1/assurance/historique/{patient_id}", tags=["Assurance (SOAP)"])
+def historique(patient_id: str = Path(pattern=r"^[0-9]{8}$")):
+    """Historique médical certifié (opération SOAP ConsulterHistorique)."""
+    try:
+        return orchestrateur._soap().consulter_historique(patient_id)
+    except Exception as exc:
+        print(f"[SOAP] consulter_historique en échec : {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="Service d'assurance (SOAP) indisponible.")

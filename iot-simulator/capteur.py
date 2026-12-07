@@ -1,5 +1,5 @@
+import argparse
 import random
-import sys
 import time
 
 import grpc
@@ -7,64 +7,64 @@ import grpc
 import telemetrie_pb2 as pb
 import telemetrie_pb2_grpc as pb_grpc
 
-ADRESSE = "localhost:50051"
+ADRESSE = "127.0.0.1:50051"
+
+# Valeurs anormales de chaque scénario (les autres constantes restent normales)
+SCENARIOS = {
+    "tachycardie":        lambda: {"frequence_cardiaque": random.randint(135, 160)},
+    "tachycardie-avert":  lambda: {"frequence_cardiaque": random.randint(105, 125)},
+    "bradycardie":        lambda: {"frequence_cardiaque": random.randint(30, 38)},
+    "bradycardie-avert":  lambda: {"frequence_cardiaque": random.randint(45, 58)},
+    "hypoxie":            lambda: {"spo2": random.randint(82, 88)},
+    "hypoxie-avert":      lambda: {"spo2": random.randint(91, 94)},
+    "fievre":             lambda: {"temperature": round(random.uniform(39.3, 40.2), 1)},
+    "fievre-avert":       lambda: {"temperature": round(random.uniform(37.8, 38.8), 1)},
+    "hypothermie":        lambda: {"temperature": round(random.uniform(33.5, 34.8), 1)},
+    "hypothermie-avert":  lambda: {"temperature": round(random.uniform(35.2, 35.9), 1)},
+    "crise":              lambda: {"frequence_cardiaque": random.randint(145, 165),
+                                   "spo2": random.randint(82, 88)},
+}
 
 
 def maintenant_ms():
     return int(time.time() * 1000)
 
 
-def mesure_normale(patient_id):
-    return pb.Mesure(
-        patient_id=patient_id,
-        frequence_cardiaque=random.randint(65, 90),
-        spo2=random.randint(96, 99),
-        temperature=round(random.uniform(36.4, 37.2), 1),
-        horodatage=maintenant_ms(),
-    )
+def mesure(patient_id, anormale, scenario):
+    """Une mesure : normale, ou modifiée selon le scénario."""
+    valeurs = {
+        "frequence_cardiaque": random.randint(65, 90),
+        "spo2": random.randint(96, 99),
+        "temperature": round(random.uniform(36.4, 37.2), 1),
+    }
+    if anormale:
+        valeurs.update(SCENARIOS[scenario]())
+    return pb.Mesure(patient_id=patient_id, horodatage=maintenant_ms(), **valeurs)
 
 
-def mesure_critique(patient_id):
-    return pb.Mesure(
-        patient_id=patient_id,
-        frequence_cardiaque=random.randint(145, 165),   # tachycardie sévère
-        spo2=random.randint(82, 88),                    # détresse respiratoire
-        temperature=round(random.uniform(36.4, 37.2), 1),
-        horodatage=maintenant_ms(),
-    )
-
-
-def generer_mesures(patient_id, nb_mesures, crise_a):
-    """Flux de mesures : une par seconde, avec une crise à partir de la mesure n° crise_a."""
-    for i in range(1, nb_mesures + 1):
-        if i >= crise_a:
-            mesure = mesure_critique(patient_id)
-            etat = "CRITIQUE"
-        else:
-            mesure = mesure_normale(patient_id)
-            etat = "normale"
-        print(f"[capteur] mesure {i:02d} ({etat}) : FC={mesure.frequence_cardiaque} "
-              f"SpO2={mesure.spo2} T={mesure.temperature}")
-        yield mesure
+def flux(patient_id, scenario, normales, duree):
+    """Flux envoyé au serveur : 'normales' mesures normales, puis 'duree' mesures anormales."""
+    for i in range(normales + duree):
+        anormale = i >= normales
+        m = mesure(patient_id, anormale, scenario)
+        etat = scenario.upper() if anormale else "normale"
+        print(f"[capteur] {i + 1:02d} ({etat}) FC={m.frequence_cardiaque} "
+              f"SpO2={m.spo2} T={m.temperature:.1f}")
+        yield m
         time.sleep(1)
 
 
-def main():
-    patient_id = sys.argv[1] if len(sys.argv) > 1 else "12345678"
-    nb_mesures = 12
-    crise_a = 8
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description="Capteur IoT simulé")
+    p.add_argument("patient", nargs="?", default="12345678")
+    p.add_argument("--scenario", default="crise", choices=sorted(SCENARIOS))
+    p.add_argument("--normales", type=int, default=5, help="mesures normales avant l'anomalie")
+    p.add_argument("--duree", type=int, default=4, help="nombre de mesures anormales")
+    a = p.parse_args()
 
     with grpc.insecure_channel(ADRESSE) as canal:
         stub = pb_grpc.TelemetrieStub(canal)
-        print(f"Capteur démarré pour le patient {patient_id}")
-
-        # Appel bidirectionnel : on envoie le flux, on reçoit les alertes au fil de l'eau
-        for alerte in stub.Surveiller(generer_mesures(patient_id, nb_mesures, crise_a)):
-            niveau = pb.Niveau.Name(alerte.niveau)
-            print(f"   >>> ALERTE {niveau} reçue : {alerte.message}")
-
+        print(f"Capteur du patient {a.patient} : scénario '{a.scenario}'")
+        for alerte in stub.Surveiller(flux(a.patient, a.scenario, a.normales, a.duree)):
+            print(f"   >>> {pb.Niveau.Name(alerte.niveau)} {pb.TypeAlerte.Name(alerte.type)} : {alerte.message}")
     print("Fin de la session du capteur")
-
-
-if __name__ == "__main__":
-    main()
