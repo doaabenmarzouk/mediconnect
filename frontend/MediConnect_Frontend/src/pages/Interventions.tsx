@@ -36,7 +36,7 @@ const buildSteps = (i: Intervention): Step[] => {
     },
     {
       n: 2,
-      title: 'Droits vérifiés',
+      title: i.reimbursement > 0 ? 'Droits vérifiés' : 'Droits à vérifier',
       proto: 'SOAP',
       ok: i.reimbursement > 0,
       text:

@@ -84,7 +84,8 @@ const cleanError = (e: unknown, fallback: string) =>
 // patient : crée, modifie (date/heure) et annule SES rendez-vous,
 //           sauf urgents, annulés, terminés ou passés.
 // medecin : voit SES rendez-vous, en crée pour ses patients, modifie
-//           (date/heure/motif) et annule, y compris les urgents.
+//           (date/heure/motif) et annule ; une urgence ne se reporte pas,
+//           mais il peut l'annuler.
 // admin   : voit tous les rendez-vous, mêmes droits que le médecin.
 //
 // Ces règles masquent les boutons. La Gateway doit les refuser aussi.
@@ -106,7 +107,9 @@ function rightsFor(a: Appointment, user: User): Rights {
     return { canEdit: false, canCancel: false, reason: 'Consultation terminée.' }
   }
 
-  if (isPast(a)) {
+  // Une urgence est créée à l'instant de l'alerte : son heure est vite « passée »,
+  // mais le personnel doit pouvoir la gérer jusqu'à sa clôture.
+  if (isPast(a) && !(isUrgent(a.status) && !patient)) {
     return { canEdit: false, canCancel: false, reason: 'Rendez-vous passé.' }
   }
 
@@ -131,6 +134,11 @@ function rightsFor(a: Appointment, user: User): Rights {
       canCancel: false,
       reason: 'Rendez-vous urgent géré par le personnel médical.',
     }
+  }
+
+  // Urgence côté personnel : on ne la reporte pas (elle est immédiate), on peut l'annuler
+  if (isUrgent(a.status)) {
+    return { canEdit: false, canCancel: true, reason: null }
   }
 
   return { canEdit: true, canCancel: true, reason: null }
